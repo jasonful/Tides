@@ -3,7 +3,6 @@
 
 size_t Dbg::printf(const char *format, ...)
 {
-#if DEBUG
     // Copied from packages\esp32\hardware\esp32\1.0.1\cores\esp32\Print.cpp
     char loc_buf[64];
     char *temp = loc_buf;
@@ -22,7 +21,9 @@ size_t Dbg::printf(const char *format, ...)
         }
     }
     len = vsnprintf(temp, len + 1, format, arg);
+    #if DEBUG
     Serial.write((uint8_t *)temp, len);
+    #endif
     va_end(arg);
     if (len >= sizeof(loc_buf))
     {

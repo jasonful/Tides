@@ -9,7 +9,7 @@
 #include "weatherforecast.h"
 #include "restartcounter.h"
 
-#define DEBUG 1 // Set to 1 to turn on debug serial output
+#define DEBUG  0 // Set to 1 to turn on debug serial output
 #include "dbg.h"
 Dbg dbg;
 
@@ -22,6 +22,18 @@ enum Color
 const char *monthNames[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
 
 unsigned char rgbPaint[16 * 250];
+
+int MonthStringToIndex(char *pch)
+{
+  for (int i=0; i<12; i++)
+  {
+    if (0 == strcmp(monthNames[i], pch))
+    {
+      return i+1;
+    }
+  }
+  return -1;
+}
 
 bool ConnectToWiFi(void)
 {
@@ -76,65 +88,63 @@ void ConnectToNoaa(
       "MrY=\n"
       "-----END CERTIFICATE-----\n";
 
+  const int CCH = 2048;
+  char rgch[CCH], rgchMonth[4];
+  int day, month, year;
+
   client.setCACert(noaa_rootCA_cert);
 
   if (!client.connect(host, httpsPort))
   {
-    dbg.println("connection failed");
+    dbg.println("ConnectToNoaa failed");
     return;
   }
 
   const char url[] = "/api/prod/datagetter?product=predictions&application=Custom&date=today&datum=MLLW&station=" CONFIG_NOAA_STATION "&time_zone=lst_ldt&units=english&interval=hilo&format=csv";
 
-  client.print(String("GET ") + url + " HTTP/1.1\r\n" +
-               "Host: " + host + "\r\n" +
-               "User-Agent: " CONFIG_USER_AGENT "\r\n" +
-               "Connection: close\r\n\r\n");
-  /* 
-    Returned text looks like:
-    Date Time, Prediction, Type
-    2018-12-25 00:54,-3.304,L
-    2018-12-25 08:06,16.223,H
-    2018-12-25 13:54,7.533,L
-    2018-12-25 18:35,13.596,H  
-  */
+  client.print(String("GET ") + url + " HTTP/1.1\r\n" + "Host: " + host + "\r\n" + "User-Agent: " CONFIG_USER_AGENT "\r\n" + "Connection: close\r\n\r\n");
 
   while (client.connected())
   {
-    const int CCH = 128;
-    char rgch[CCH];
-
     client.readBytesUntil('\n', rgch, CCH);
+    if (0 == strncmp(rgch, "Date:", 5))
+    {
+      // Get current time from HTTP header
+      sscanf(rgch, "Date: %*s %u %s %u %u:%u", &day, rgchMonth, &year, &hour, &minute); 
+      month = MonthStringToIndex(rgchMonth);
+      hour += CONFIG_OFFSET_FROM_UTC;
+      hour = (hour + 24) % 24;
+    }
+  }
+
+  // Now do the real read
+  if (!client.connect(host, httpsPort))
+  {
+    dbg.println("connection 2 failed");
+    return;
+  }
+  
+  sprintf(rgch, "/api/prod/datagetter?product=predictions&application=Custom&begin_date=%02u/%02u/%u&range=48&datum=MLLW&station=" CONFIG_NOAA_STATION "&time_zone=lst_ldt&units=english&interval=hilo&format=csv",
+		      month, day, year);
+  
+  client.print(String("GET ") + rgch + " HTTP/1.1\r\n" +
+               "Host: " + host + "\r\n" +
+               "User-Agent: " CONFIG_USER_AGENT "\r\n" +
+               "Connection: close\r\n\r\n");
+
+  while (client.connected())
+  {
+    size_t cch = client.readBytesUntil('\n', rgch, CCH);
+    
     if (rgch[0] == '\r')
     {
       // A blank line indicates the end of the HTTP headers
       break;
     }
-    // Get current time from HTTP header
-    if (0 == strncmp(rgch, "Date:", 5))
-    {
-      // Skip 5 spaces to get to the time
-      int cSpaces = 0;
-      char *pch = rgch + 10;
-      while (*pch && cSpaces < 4)
-      {
-        if (*pch++ == ' ')
-        {
-          cSpaces++;
-        }
-      }
-      hour = atoi(pch) + CONFIG_OFFSET_FROM_UTC;
-      hour = (hour + 24) % 24;
-
-      // Now find the minute
-      while (*pch++ != ':')
-        ;
-      minute = atoi(pch);
-    }
   }
 
   // Skip "Date Time, Prediction, Type" column headers
-  client.readStringUntil('\n');
+  String sHeader = client.readStringUntil('\n');
 }
 
 
@@ -145,28 +155,32 @@ void DrawCentered(
     sFONT &font)
 {
   paint.DrawStringAt((paint.GetWidth() - font.Width * strlen(rgch)) / 2, y, rgch, &font, Color::Black);
+  //dbg.printf("Draw: %s\n", rgch);
 }
 
 
 void setup()
 {
   WiFiClientSecure client;
+  #if CONFIG_EPAPER
   Epd epd;
+  #endif
   Paint paint(rgbPaint, 122, 250);
   // Store a value in nonvolatile storage indicating how many TPL5110-induced
   // wakeups should happen before we fetch new data.
   RestartCounter restartcounter;
 
   // the current time as returned from the HTTP header
-  int hourCurrent;
-  int minuteCurrent;
-
+  int hourCurrent, minuteCurrent;
+  int hourBest = 12;
+  int dayPrevious = 0;
   const int X_MARGIN = 2;
   int y = 5;
   sFONT &fontBig = Font20;
   sFONT &fontSmall = Font12;
-  const size_t CCH = 30;
+  const size_t CCH = 64;
   char rgch[CCH];
+  bool fToday = true;
 
   btStop(); // Turn off Bluetooth to save power
 
@@ -183,6 +197,15 @@ void setup()
     // The number of restarts we were waiting for has now happenned,
     // so fetch new data.
 
+#if CONFIG_EPAPER
+    if (epd.Init(lut_full_update) != 0)
+    {
+      goto exit;
+    }
+#endif
+
+    paint.Clear(Color::White);
+    
     if (!ConnectToWiFi())
     {
       goto exit;
@@ -192,18 +215,19 @@ void setup()
     OpenWeatherMapForecastData forecasts[5];
     int forecastCount = GetWeatherForecasts(forecasts, sizeof forecasts / sizeof forecasts[0]);
 
-    if (epd.Init(lut_full_update) != 0)
-    {
-      goto exit;
-    }
-
-    paint.Clear(Color::White);
-
     DrawCentered(paint, y, "Low Tides", Font16);
     y += Font16.Height + 6;
 
     while (client.connected())
-    {
+    {  
+  	  /* 
+  		Returned text looks like:
+  		Date Time, Prediction, Type
+  		2018-12-25 00:54,-3.304,L
+  		2018-12-25 08:06,16.223,H
+  		2018-12-25 13:54,7.533,L
+  		2018-12-25 18:35,13.596,H  
+      */
       long year = client.parseInt();
       client.read(); // '-'
       long month = client.parseInt();
@@ -213,11 +237,31 @@ void setup()
       long minute = client.parseInt();
       long level = client.parseInt();
       client.readBytesUntil(',', rgch, CCH);
-      bool fLow = ('L' == client.read());
+      char chLowHigh = client.read();
+      bool fLow = ('L' == chLowHigh);
       client.readBytesUntil('\n', rgch, CCH);
+      
+      if (fToday && fLow && hour > 8 && hour < 19)
+      {
+        hourBest = hour;
+        if (minute > 30)
+          hourBest++;
+      }
 
       if (fLow)
       {
+        if (day != dayPrevious)
+        {
+          if (dayPrevious != 0)
+          {
+            fToday = false;
+            // Draw line
+            paint.DrawHorizontalLine(0, y - 3, paint.GetWidth(), Color::Black);
+            y += 7;
+          }
+          dayPrevious = day;
+        }
+        
         // Draw time
         snprintf(rgch, CCH, "%i:%02i %cM", (0 == hour % 12) ? 12 : hour % 12, minute, hour < 12 ? 'A' : 'P');
         DrawCentered(paint, y, rgch, fontBig);
@@ -235,8 +279,13 @@ void setup()
 
     // Draw forecasts
 
-    int hourPrev = 24; // Keep track of the previous hour seen
+    int hourPrev = -1; // Keep track of the previous hour seen
+    int iBest = 0;
+    int distanceBest = 24;
+    int hourBestForecast = 0, monthBestForecast = 0, dayBestForecast = 0;
 
+    // Find forceast closest to today's low tide
+    
     for (int i = 0; i < forecastCount; i++)
     {
       time_t time = forecasts[i].observationTime;
@@ -245,37 +294,44 @@ void setup()
       struct tm *timeInfo = gmtime(&time);
       int hour = timeInfo->tm_hour;
 
-      if (hour < hourPrev) // if start of a new day
+      if (hour < hourPrev)
       {
-        // Print day and time
-        snprintf(rgch, CCH, "%s %i, %i %cm",
-                 monthNames[timeInfo->tm_mon],
-                 timeInfo->tm_mday,
-                 (0 == hour % 12) ? 12 : hour % 12,
-                 hour < 12 ? 'a' : 'p');
+        // new day
+        break;
       }
-      else
+
+      // Keep track of forecast closest to low tide
+      int distance = abs(hour - hourBest);
+      if (distance < distanceBest)
       {
-        // Print time
-        snprintf(rgch, CCH, "%i %cm",
-                 (0 == hour % 12) ? 12 : hour % 12,
-                 hour < 12 ? 'a' : 'p');
-      }
-      DrawCentered(paint, y, rgch, fontSmall);
-      y += fontSmall.Height;
-
-      // Draw temp and weather
-      snprintf(rgch, CCH, "%i  %s",
-               (int)(forecasts[i].temp + 0.5),
-               forecasts[i].description.c_str());
-      paint.DrawStringAt(X_MARGIN, y, rgch, &fontSmall, Color::Black);
-      // Hack to draw a degree symbol using a period
-      paint.DrawStringAt(X_MARGIN + fontSmall.Width * (strchr(rgch, ' ') - rgch), y - fontSmall.Height / 2, ".", &fontSmall, Color::Black);
-
-      y += fontSmall.Height + 4;
-
+        iBest = i;
+        hourBestForecast  = hour;
+        monthBestForecast = timeInfo->tm_mon;
+        dayBestForecast   = timeInfo->tm_mday;
+        distanceBest      = distance;
+      }  
       hourPrev = hour;
     }
+      
+    // Draw day and time
+    snprintf(rgch, CCH, "%s %i, %i %cm",
+             monthNames[monthBestForecast],
+             dayBestForecast,
+             (0 == hourBestForecast % 12) ? 12 : hourBestForecast % 12,
+             hourBestForecast < 12 ? 'a' : 'p');
+    DrawCentered(paint, y, rgch, fontSmall);
+    y += fontSmall.Height + 2;
+
+    // Draw temp and weather
+    snprintf(rgch, CCH, "%i  %s",
+             (int)(forecasts[iBest].temp + 0.5),
+             forecasts[iBest].description.c_str());
+    paint.DrawStringAt(X_MARGIN, y, rgch, &fontSmall, Color::Black);
+    // Hack to draw a degree symbol using a period
+    paint.DrawStringAt(X_MARGIN + fontSmall.Width * (strchr(rgch, ' ') - rgch), y - fontSmall.Height / 2, ".", &fontSmall, Color::Black);
+
+    y += fontSmall.Height + 4;
+
 
     // Ordinarily hourCurrent == CONFIG_HOUR_TO_FETCH_DATA, but if we get a little off schedule
     // this will put us back on schedule.
@@ -283,15 +339,17 @@ void setup()
     restartsRemaining = hoursToSleep * 60 / CONFIG_MINUTES_PER_RESTART;
     restartcounter.Set(restartsRemaining);
 
-#ifdef DEBUG
+#if 0
     snprintf(rgch, CCH, "%i %i:%02i", restartsRemaining, hourCurrent, minuteCurrent);
     sFONT &fontDbg = Font12;
     paint.DrawFilledRectangle(0, 250 - fontDbg.Height, strlen(rgch) * fontDbg.Width + 20, paint.GetHeight(), Color::White);
     paint.DrawStringAt(X_MARGIN, 250 - fontDbg.Height, rgch, &fontDbg, Color::Black);
 #endif
 
+#if CONFIG_EPAPER
     epd.SetFrameMemory(paint.GetImage(), 0, 0, paint.GetWidth(), paint.GetHeight());
     epd.DisplayFrame();
+#endif
   }
 
 exit:

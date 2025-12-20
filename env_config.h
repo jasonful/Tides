@@ -2,7 +2,7 @@
 #define CONFIG_OFFSET_FROM_UTC (-8)
 
 // WiFi
-#define CONFIG_SSID "Fuller"
+#define CONFIG_SSID "YourSSID"
 #define CONFIG_PASSWORD "xxx"
 
 // HTTP user-agent string
@@ -17,6 +17,11 @@
 // This is the number of minutes between wakeups of the TPL5110
 // as determined by the resistor connected its "Delay" pin.
 #define CONFIG_MINUTES_PER_RESTART 145
+
+// Set to 1 if you want to pull new data from the internet on every boot.
+// This bypasses the "restartsRemaining" logic but is useful for debugging
+// so you don't have to reboot up to 12 times to get it to refresh.
+#define CONFIG_REFRESH_ON_EVERY_BOOT 0
 
 // The GPIO pin connected to the TPL5110's "Done"
 #define CONFIG_DONE_PIN 13

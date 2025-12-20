@@ -186,6 +186,10 @@ void setup()
 
   int32_t restartsRemaining = restartcounter.Get();
   restartsRemaining--; // We just restarted, so decrement the count
+  #if CONFIG_REFRESH_ON_EVERY_BOOT
+  restartsRemaining = 0; // Always pull new data from the internet on every boot
+  #endif
+
   dbg.println(restartsRemaining);
   if (restartsRemaining > 0)
   {

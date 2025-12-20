@@ -124,8 +124,8 @@ void ConnectToNoaa(
     return;
   }
   
-  sprintf(rgch, "/api/prod/datagetter?product=predictions&application=Custom&begin_date=%02u/%02u/%u&range=48&datum=MLLW&station=" CONFIG_NOAA_STATION "&time_zone=lst_ldt&units=english&interval=hilo&format=csv",
-		      month, day, year);
+  sprintf(rgch, "/api/prod/datagetter?product=predictions&application=Custom&begin_date=%u-%02u-%02u&range=48&datum=MLLW&station=" CONFIG_NOAA_STATION "&time_zone=lst_ldt&units=english&interval=hilo&format=csv",
+		      year, month, day);
   
   client.print(String("GET ") + rgch + " HTTP/1.1\r\n" +
                "Host: " + host + "\r\n" +

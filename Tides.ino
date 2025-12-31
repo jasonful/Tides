@@ -1,3 +1,4 @@
+#include <WiFi.h>
 #include <WiFiClientSecure.h>
 #include <epd2in13.h>
 #include <epdif.h>
@@ -123,8 +124,8 @@ void ConnectToNoaa(
     return;
   }
   
-  sprintf(rgch, "/api/prod/datagetter?product=predictions&application=Custom&begin_date=%02u/%02u/%u&range=48&datum=MLLW&station=" CONFIG_NOAA_STATION "&time_zone=lst_ldt&units=english&interval=hilo&format=csv",
-		      month, day, year);
+  sprintf(rgch, "/api/prod/datagetter?product=predictions&application=Custom&begin_date=%u-%02u-%02u&range=48&datum=MLLW&station=" CONFIG_NOAA_STATION "&time_zone=lst_ldt&units=english&interval=hilo&format=csv",
+		      year, month, day);
   
   client.print(String("GET ") + rgch + " HTTP/1.1\r\n" +
                "Host: " + host + "\r\n" +
@@ -150,7 +151,7 @@ void ConnectToNoaa(
 void DrawCentered(
     Paint &paint,
     int y,
-    char *rgch,
+    const char *rgch,
     sFONT &font)
 {
   paint.DrawStringAt((paint.GetWidth() - font.Width * strlen(rgch)) / 2, y, rgch, &font, Color::Black);
@@ -185,6 +186,10 @@ void setup()
 
   int32_t restartsRemaining = restartcounter.Get();
   restartsRemaining--; // We just restarted, so decrement the count
+  #if CONFIG_REFRESH_ON_EVERY_BOOT
+  restartsRemaining = 0; // Always pull new data from the internet on every boot
+  #endif
+
   dbg.println(restartsRemaining);
   if (restartsRemaining > 0)
   {
